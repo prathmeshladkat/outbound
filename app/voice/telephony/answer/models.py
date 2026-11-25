@@ -33,6 +33,8 @@ class CallEventType(str, Enum):
     HUMAN_DETECTED = "human.detected"
     VOICEMAIL_DETECTED = "voicemail.detected"
 
+    VOICEMAIL_OUTCOME = "voicemail.outcome"
+
     HOLD_STARTED = "hold.started"
     HOLD_ENDED = "hold.ended"
 

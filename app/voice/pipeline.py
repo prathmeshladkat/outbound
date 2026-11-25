@@ -3,6 +3,10 @@ from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineTask, PipelineParams
 from pipecat.services.deepgram.stt import DeepgramSTTService
 import asyncio
+import os
+from pipecat.frames.frames import TTSSpeakFrame, InterruptionFrame
+from app.voice.telephony.voicemail.policy import VoicemailMachine, Policy, State
+from app.voice.processors.voicemail_audio import VoicemailAudio, VoicemailPlayback
 
 from pipecat.frames.frames import LLMMessagesAppendFrame
 from pipecat.frames.frames import LLMRunFrame
@@ -50,6 +54,7 @@ from app.voice.telephony.events import InMemoryCallEventSink
 from app.voice.telephony.hold.controller import HoldController
 from app.voice.telephony.answer.models import (
     AnswerType,
+    AnswerDecision,
     CallEvent,
     CallEventType,
 )
@@ -124,6 +129,64 @@ async def run_transcription_pipeline(
     hold_controller = HoldController(on_transition=on_hold_transition)
     voice_gate = OutboundVoiceGate(hold_controller=hold_controller)
     hold_tasks = set()
+    voicemail = VoicemailMachine(os.getenv("VOICEMAIL_POLICY", "skip") if call_mode == "outbound" and enable_outbound_voice else Policy.SKIP)
+    voicemail_enabled = call_mode == "outbound" and enable_outbound_voice
+    voicemail_outcome = None
+    voicemail_task = None
+    voicemail_watchdog_task = None
+    voicemail_audio = None
+
+    async def finish_voicemail(outcome):
+        nonlocal voicemail_outcome
+        voicemail_outcome = outcome
+        logger.info("[VOICEMAIL] outcome={}", outcome)
+        event_sink.emit(CallEvent(call_id=call_id, event_type=CallEventType.VOICEMAIL_OUTCOME,
+                                  payload={"outcome": outcome}))
+        await task.cancel(reason=outcome)
+
+    def voicemail_action(action):
+        nonlocal voicemail_task, call_ending, pending_digit
+        if not action:
+            return
+        if action in ("skip_voicemail", "mailbox_unavailable", "voicemail_detected"):
+            call_ending = True
+            voice_gate.block_voicemail()
+            pending_digit = None
+            for pending in (greeting_task, probe_task, dtmf_task, timeout_task, activation_task):
+                if pending is not None and not pending.done():
+                    pending.cancel()
+            handle_answer_classification(AnswerDecision(AnswerType.VOICEMAIL, 0.9, "voicemail policy", True))
+            if action == "voicemail_detected":
+                voicemail_audio.reset()
+                voicemail_task = asyncio.create_task(task.queue_frame(InterruptionFrame()))
+                return
+        if action == "recording_ready":
+            action = voicemail.begin_message()
+        if action == "play_message":
+            voicemail_task = asyncio.create_task(play_voicemail())
+        elif action in ("skip_voicemail", "mailbox_unavailable", "voicemail_timeout", "message_finished"):
+            if voicemail_task is not None and not voicemail_task.done():
+                voicemail_task.cancel()
+            voicemail_task = asyncio.create_task(finish_voicemail(action))
+
+    async def play_voicemail():
+        await task.queue_frame(TTSSpeakFrame(text="Hello, this is an automated assistant calling on behalf of a healthcare provider. Please contact our office at your convenience. Thank you.", append_to_context=False))
+
+    async def voicemail_watchdog():
+        while True:
+            await asyncio.sleep(0.1)
+            voicemail_action(voicemail.tick())
+
+    def observe_voicemail(text):
+        if not voicemail_enabled:
+            return False
+        if voicemail.state != State.LISTENING:
+            return True
+        action = voicemail.observe(text, human_confirmed=human_policy.confirmed,
+            ivr_active=ivr_processor.machine.state == IVRState.ACTION_PENDING or ivr_processor.detector.detect(text).is_ivr)
+        voicemail_action(action)
+        return bool(action)
+
 
     async def hold_watchdog():
         while True:
@@ -254,6 +317,7 @@ async def run_transcription_pipeline(
     answer_processor = AnswerClassificationProcessor(
         on_classification=on_answer,
         on_final_transcript=on_final_transcript,
+        on_voicemail_transcript=observe_voicemail if voicemail_enabled else None,
     )
 
     async def start_human_conversation(last_text: str):
@@ -315,6 +379,7 @@ async def run_transcription_pipeline(
             ivr_processor.ivr_fragments.clear()
 
             ivr_processor.machine.confirm_dtmf_sent()
+            voicemail.reset_menu()
             timeout_recoverable = False
             human_policy.human_turns = 0
             human_policy.strong_turns = 0
@@ -438,11 +503,11 @@ async def run_transcription_pipeline(
     ivr_test_mode = call_mode == "outbound" and not enable_outbound_voice
 
 
-    processors = [
-        transport.input(),
-        stt,
-        transcript,
-    ]
+    processors = [transport.input()]
+    if voicemail_enabled:
+        voicemail_audio = VoicemailAudio(voicemail, voicemail_action)
+        processors.append(voicemail_audio)
+    processors.extend([stt, transcript])
     
     if call_mode == "outbound":
         processors.append(answer_processor)
@@ -467,6 +532,8 @@ async def run_transcription_pipeline(
             context_aggregator.assistant(),
         ])
 
+    if voicemail_enabled:
+        processors.append(VoicemailPlayback(voicemail, voicemail_action))
     processors.append(transport.output())
 
     pipeline = Pipeline(processors)
@@ -572,6 +639,7 @@ async def run_transcription_pipeline(
         )
 
         if call_mode == "outbound" and not ivr_test_mode:
+            voicemail_watchdog_task = asyncio.create_task(voicemail_watchdog())
             hold_watchdog_task = asyncio.create_task(hold_watchdog())
             greeting_task = asyncio.create_task(
                 outbound_greeting_timer()
@@ -585,6 +653,10 @@ async def run_transcription_pipeline(
 
     finally:
         call_ending = True
+        for pending in (voicemail_watchdog_task, voicemail_task):
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
         if hold_watchdog_task is not None:
             hold_watchdog_task.cancel()
             await asyncio.gather(hold_watchdog_task, return_exceptions=True)
@@ -620,3 +692,5 @@ async def run_transcription_pipeline(
         if call_mode == "outbound":
             await turn_coordinator.close()
         await task.cancel()
+
+    return voicemail_outcome

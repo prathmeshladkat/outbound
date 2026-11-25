@@ -25,11 +25,13 @@ class AnswerClassificationProcessor(FrameProcessor):
         self,
         on_classification: Callable | None = None,
         on_final_transcript: Callable | None = None,
+        on_voicemail_transcript=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
 
         self.classifier = AnswerClassifier()
+        self.on_voicemail_transcript = on_voicemail_transcript
         self.on_classification = on_classification
         self.on_final_transcript = on_final_transcript
 
@@ -52,6 +54,8 @@ class AnswerClassificationProcessor(FrameProcessor):
             and isinstance(frame, TranscriptionFrame)
             and frame.text.strip()
         ):
+            if self.on_voicemail_transcript and self.on_voicemail_transcript(frame.text):
+                return
             if self.on_final_transcript:
                 self.on_final_transcript(frame.text)
 
@@ -78,7 +82,7 @@ class AnswerClassificationProcessor(FrameProcessor):
                 self.fragments.append(frame.text.strip())
 
                 combined_text = " ".join(self.fragments)
-                decision = self.classifier.classify(combined_text)
+                decision = self.classifier.classify(combined_text, allow_voicemail=self.on_voicemail_transcript is None)
 
                 if decision.answer_type != AnswerType.UNKNOWN:
                     previous_type = self.current_type

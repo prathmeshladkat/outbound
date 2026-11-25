@@ -375,12 +375,18 @@ async def handle_exotel_call(
             session.session_id,
         )
 
-        await run_transcription_pipeline(
+        voicemail_outcome = await run_transcription_pipeline(
             transport,
             call_mode="outbound",
             stream_started_event=stream_started_event,
             enable_outbound_voice=True,
         )
+        if voicemail_outcome:
+            disconnect_reason = voicemail_outcome
+            try:
+                await websocket.close()
+            except RuntimeError:
+                pass
 
     except asyncio.CancelledError:
         disconnect_reason = "task_cancelled"

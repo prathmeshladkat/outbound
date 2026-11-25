@@ -22,7 +22,7 @@ class AnswerClassifier:
         r"\bmain menu\b",
     ]
 
-    def classify(self, text: str) -> AnswerDecision:
+    def classify(self, text: str, *, allow_voicemail=True) -> AnswerDecision:
         normalized = " ".join(text.lower().split())
 
         if not normalized:
@@ -30,7 +30,7 @@ class AnswerClassifier:
                 AnswerType.UNKNOWN, 0.0, "No transcript"
             )
 
-        for pattern in self.VOICEMAIL_PATTERNS:
+        for pattern in self.VOICEMAIL_PATTERNS if allow_voicemail else ():
             if re.search(pattern, normalized):
                 return AnswerDecision(
                     AnswerType.VOICEMAIL,
