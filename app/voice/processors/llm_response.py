@@ -13,8 +13,9 @@ from pipecat.processors.frame_processor import (
 
 
 class LLMResponseLogger(FrameProcessor):
-    def __init__(self, **kwargs):
+    def __init__(self, on_response=None, **kwargs):
         super().__init__(**kwargs)
+        self.on_response = on_response
         self.chunks = []
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -31,6 +32,8 @@ class LLMResponseLogger(FrameProcessor):
 
             if response:
                 logger.info("[GEMINI] {}", response)
+                if self.on_response is not None and direction == FrameDirection.DOWNSTREAM:
+                    self.on_response(response)
 
             self.chunks = []
 

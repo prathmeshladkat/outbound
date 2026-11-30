@@ -67,6 +67,14 @@ ALLOWED_TRANSITIONS = {
 }
 
 
+# A stream may connect without a ringing notification.
+ALLOWED_TRANSITIONS[CallState.INITIATED].add(CallState.ANSWERED)
+for state in ALLOWED_TRANSITIONS:
+    ALLOWED_TRANSITIONS[state].update({CallState.FAILED, CallState.DISCONNECTED})
+    if state not in (CallState.INITIATED, CallState.RINGING):
+        ALLOWED_TRANSITIONS[state].add(CallState.COMPLETED)
+
+
 class InvalidTransitionError(Exception):
     pass
 
@@ -76,6 +84,8 @@ def validate_transition(
     target: CallState,
 ) -> None:
 
+    if current == target:
+        return
     if current in TERMINAL_STATES:
         raise InvalidTransitionError(
             f"Call already terminated: {current}"

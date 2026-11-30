@@ -31,6 +31,8 @@ class Call(Base):
         nullable=True,
     )
 
+    stream_sid: Mapped[str | None] = mapped_column(String(128))
+
     phone_number: Mapped[str] = mapped_column(String(20))
 
     direction: Mapped[str] = mapped_column(
@@ -83,6 +85,8 @@ class CallEvent(Base):
         ForeignKey("calls.id", ondelete="CASCADE"),
         index=True,
     )
+
+    event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
 
     event_type: Mapped[str] = mapped_column(String(100))
 

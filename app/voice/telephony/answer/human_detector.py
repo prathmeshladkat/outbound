@@ -18,6 +18,7 @@ class HumanDetector:
     ]
 
     WEAK_PATTERNS = [
+        r"\b(?:this is|it(?:'s| is)) (?:the )?(?:insurance )?claims? department\b",
         r"\b(?:how (?:can|may) i (?:help|assist) you|how can i be of assistance)\b",
         r"\byes,?\s+speaking\b",
         r"\bhello,?\s+yes\b",

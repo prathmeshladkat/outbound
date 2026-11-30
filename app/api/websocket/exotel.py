@@ -288,6 +288,7 @@ async def handle_exotel_call(
     websocket: WebSocket,
     token: str,
     call_mode: str,
+    path_call_id: str | None = None,
 ):
     expected_token = os.environ.get("EXOTEL_PROBE_TOKEN")
 
@@ -298,15 +299,54 @@ async def handle_exotel_call(
         await websocket.close(code=1008)
         return
 
-    session = CallSession()
+    from uuid import UUID
+    from app.database.session import AsyncSessionLocal
+    from app.database.models.call import Call
+    from app.services.call_identity import bind_identity
+    canonical_id = None
+    query_id = websocket.query_params.get("call_id")
+    if path_call_id and query_id and path_call_id != query_id:
+        await websocket.close(code=1008)
+        return
+    raw_id = path_call_id or query_id
+    if raw_id and call_mode == "outbound":
+        try:
+            canonical_id = UUID(raw_id)
+            async with AsyncSessionLocal() as db:
+                row = await db.get(Call, canonical_id)
+                if row is None or row.direction != "outbound":
+                    raise ValueError("Unknown outbound call")
+        except ValueError:
+            await websocket.close(code=1008)
+            return
+    session = CallSession(session_id=str(canonical_id)) if canonical_id else CallSession()
+    from app.services.event_queue import AsyncEventSink
+    from app.orchestration.call_manager import CallManager
+    from app.voice.telephony.answer.models import CallEvent, CallEventType
+    async def persist(event):
+        async with AsyncSessionLocal() as db:
+            await CallManager(db, websocket.app.state.redis).persist_event(event)
+    sink = AsyncEventSink(persist) if canonical_id else None
+    def emit(kind, **payload):
+        if sink is not None:
+            sink.emit(CallEvent(call_id=str(canonical_id), event_type=kind, payload=payload))
+    identity_tasks = []
     stream_started_event = asyncio.Event()
+    stream_stopped_event = asyncio.Event()
+    terminal_emitted = False
 
     def handle_exotel_event(
         event: str,
         value: str | None,
     ):
+        nonlocal terminal_emitted
         if event == "start":
+            if not stream_started_event.is_set():
+                emit(CallEventType.CALL_CONNECTED)
             stream_started_event.set()
+            if canonical_id and not identity_tasks:
+                identity_tasks.append(asyncio.create_task(bind_identity(
+                    canonical_id, provider_sid=serializer.call_sid, stream_sid=value)))
 
             logger.info(
                 "[OUTBOUND DEBUG] Stream event SET mode={} "
@@ -328,6 +368,13 @@ async def handle_exotel_call(
 
         elif event == "stop":
             session.end(f"exotel_{value or 'unknown'}")
+            if canonical_id and not terminal_emitted:
+                reason = session.disconnect_reason
+                kind = (CallEventType.CALL_COMPLETED if reason == "exotel_callended"
+                        else CallEventType.CALL_DISCONNECTED)
+                emit(kind, reason=reason, duration_seconds=session.duration_seconds)
+                terminal_emitted = True
+                stream_stopped_event.set()
 
             logger.info(
                 "[CALL {}] Stream ended reason={}",
@@ -354,6 +401,7 @@ async def handle_exotel_call(
             session.state.value,
         )
 
+        serializer = ExotelFrameSerializer(on_event=handle_exotel_event)
         transport = FastAPIWebsocketTransport(
             websocket=websocket,
             params=FastAPIWebsocketParams(
@@ -364,9 +412,7 @@ async def handle_exotel_call(
                 audio_out_sample_rate=24000,
                 audio_out_channels=1,
                 add_wav_header=False,
-                serializer=ExotelFrameSerializer(
-                    on_event=handle_exotel_event,
-                ),
+                serializer=serializer,
             ),
         )
 
@@ -377,9 +423,12 @@ async def handle_exotel_call(
 
         voicemail_outcome = await run_transcription_pipeline(
             transport,
-            call_mode="outbound",
+            call_mode=call_mode,
             stream_started_event=stream_started_event,
-            enable_outbound_voice=True,
+            enable_outbound_voice=(call_mode == "outbound"),
+            call_id=session.session_id,
+            event_sink=sink,
+            stream_stopped_event=stream_stopped_event if canonical_id else None,
         )
         if voicemail_outcome:
             disconnect_reason = voicemail_outcome
@@ -415,7 +464,19 @@ async def handle_exotel_call(
         )
 
     finally:
+        if identity_tasks:
+            results = await asyncio.gather(*identity_tasks, return_exceptions=True)
+            if any(isinstance(result, BaseException) for result in results):
+                logger.error("Call identity binding failed for {}", session.session_id)
         session.end(disconnect_reason)
+        if sink is not None:
+            reason = session.disconnect_reason or disconnect_reason
+            kind = (CallEventType.CALL_FAILED if reason == "pipeline_error" else
+                    CallEventType.CALL_COMPLETED if reason in ("skip_voicemail", "message_finished", "mailbox_unavailable", "voicemail_timeout", "exotel_callended") else
+                    CallEventType.CALL_DISCONNECTED)
+            if not terminal_emitted:
+                emit(kind, reason=reason, duration_seconds=session.duration_seconds)
+            await sink.close()
 
         logger.info(
             "[CALL {}] Ended state={} reason={} duration={:.2f}s",
@@ -446,3 +507,7 @@ async def exotel_outbound_agent(
         token,
         call_mode="outbound",
     )
+
+@router.websocket("/ws/exotel-outbound/{token}/{call_id}")
+async def exotel_correlated_outbound_agent(websocket: WebSocket, token: str, call_id: str):
+    await handle_exotel_call(websocket, token, call_mode="outbound", path_call_id=call_id)

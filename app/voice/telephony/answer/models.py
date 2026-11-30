@@ -21,6 +21,8 @@ class AnswerDecision:
 
 
 class CallEventType(str, Enum):
+    TRANSCRIPT = "transcript.final"
+    METRIC = "metric.observed"
     CALL_STARTED = "call.started"
     CALL_CONNECTED = "call.connected"
 
@@ -39,6 +41,7 @@ class CallEventType(str, Enum):
     HOLD_ENDED = "hold.ended"
 
     CALL_COMPLETED = "call.completed"
+    CALL_DISCONNECTED = "call.disconnected"
     CALL_FAILED = "call.failed"
 
 

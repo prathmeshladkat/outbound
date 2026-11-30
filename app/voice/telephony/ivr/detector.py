@@ -96,6 +96,11 @@ class IVRDetector:
             if re.fullmatch(r"(?:insurance |medical |healthcare )?claims?", description.strip().lower()):
                 return IVRDecision(True, digit, "Matched general claims option")
 
+        # Provider routing is a fallback, not a replacement for claim options.
+        for digit, description in options:
+            if re.fullmatch(r"(?:healthcare |medical )?provider services", description.strip().lower()):
+                return IVRDecision(True, digit, "Matched provider services option")
+
         return IVRDecision(
             is_ivr=True,
             selected_digit=None,

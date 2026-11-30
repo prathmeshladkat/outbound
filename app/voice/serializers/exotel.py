@@ -29,6 +29,7 @@ class ExotelFrameSerializer(FrameSerializer):
         self.audio_adapter = TelephonyAudioAdapter()
         self.outgoing_adapter = OutgoingTelephonyAudioAdapter()
         self.stream_sid = None
+        self.call_sid = None
         self.media_chunks = 0
         self.on_event = on_event
 
@@ -77,13 +78,6 @@ class ExotelFrameSerializer(FrameSerializer):
                 frame.audio
             )
 
-            logger.info(
-                "[EXOTEL OUTBOUND] Audio serialized "
-                "input_bytes={} output_bytes={} stream_sid={}",
-                len(frame.audio),
-                len(audio_8khz),
-                self.stream_sid,
-            )
 
             if not audio_8khz:
                 return None
@@ -112,6 +106,11 @@ class ExotelFrameSerializer(FrameSerializer):
             return None
         if message.get("event") == "start":
             start = message.get("start") or {}
+            logger.info(
+                "[AUDIO DIAG] Media format: {}",
+                start.get("media_format"),
+            )
+            self.call_sid = start.get("call_sid")
             self.stream_sid = (
                 start.get("stream_sid")
                 or message.get("stream_sid")
@@ -170,14 +169,6 @@ class ExotelFrameSerializer(FrameSerializer):
                 audio_8khz
             )
             self.media_chunks += 1
-            if self.media_chunks % 50 == 0:
-                logger.info(
-                    "[EXOTEL SERIALIZER] Processed {} chunks, "
-                    "input={} bytes, output={} bytes",
-                    self.media_chunks,
-                    len(audio_8khz),
-                    len(audio_16khz),
-                )
         except (binascii.Error, ValueError):
             return None
         if not audio_16khz:

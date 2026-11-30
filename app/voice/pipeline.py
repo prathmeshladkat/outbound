@@ -66,6 +66,9 @@ async def run_transcription_pipeline(
     call_mode: str = "inbound",
     stream_started_event: asyncio.Event | None = None,
     enable_outbound_voice: bool = False,
+    call_id: str | None = None,
+    event_sink=None,
+    stream_stopped_event: asyncio.Event | None = None,
 ):
     stt = DeepgramSTTService(
         api_key=settings.deepgram_api_key,
@@ -82,8 +85,10 @@ async def run_transcription_pipeline(
     energy = AudioEnergyProcessor()
     hybrid = HybridVADController()
     transcript = TranscriptProcessor(hybrid_controller=hybrid)
-    call_id = str(uuid4())
-    event_sink = InMemoryCallEventSink()
+    call_id = str(call_id) if call_id is not None else str(uuid4())
+    persistent_telemetry = event_sink is not None
+    if event_sink is None:
+        event_sink = InMemoryCallEventSink()
 
 
     def handle_answer_classification(decision):
@@ -389,6 +394,7 @@ async def run_transcription_pipeline(
             timeout_task = asyncio.create_task(wait_for_next_menu())
 
             await task.queue_frames([frame])
+            event_sink.emit(CallEvent(call_id=call_id, event_type=CallEventType.DTMF_QUEUED, payload={"digit": digit}))
 
             logger.info(
                 "[DTMF] State updated to {}",
@@ -497,7 +503,11 @@ async def run_transcription_pipeline(
             )
         ),
     )
-    llm_logger = LLMResponseLogger()
+    def persist_generated_response(text):
+        event_sink.emit(CallEvent(call_id=call_id, event_type=CallEventType.TRANSCRIPT,
+            payload={"role": "assistant", "text": text, "source": "llm_generated"}))
+
+    llm_logger = LLMResponseLogger(on_response=persist_generated_response if persistent_telemetry else None)
     latency_monitor = LatencyMonitor()
     language_voice_router = LanguageVoiceRouter()
     ivr_test_mode = call_mode == "outbound" and not enable_outbound_voice
@@ -508,6 +518,9 @@ async def run_transcription_pipeline(
         voicemail_audio = VoicemailAudio(voicemail, voicemail_action)
         processors.append(voicemail_audio)
     processors.extend([stt, transcript])
+    if persistent_telemetry:
+        from app.voice.processors.telemetry import TelemetryObserver
+        processors.append(TelemetryObserver(call_id, event_sink, capture_user=True))
     
     if call_mode == "outbound":
         processors.append(answer_processor)
@@ -534,6 +547,8 @@ async def run_transcription_pipeline(
 
     if voicemail_enabled:
         processors.append(VoicemailPlayback(voicemail, voicemail_action))
+    if persistent_telemetry:
+        processors.append(TelemetryObserver(call_id, event_sink, capture_agent=True, capture_assistant_text=False))
     processors.append(transport.output())
 
     pipeline = Pipeline(processors)
@@ -631,8 +646,15 @@ async def run_transcription_pipeline(
     runner = PipelineRunner()
     greeting_task = None
     hold_watchdog_task = None
+    stop_watchdog_task = None
+
+    async def stop_watchdog():
+        await stream_stopped_event.wait()
+        await task.cancel(reason="exotel_stream_stopped")
 
     try:
+        if stream_stopped_event is not None:
+            stop_watchdog_task = asyncio.create_task(stop_watchdog())
         logger.info(
             "[OUTBOUND DEBUG] Pipeline call_mode={}",
             call_mode,
@@ -653,6 +675,9 @@ async def run_transcription_pipeline(
 
     finally:
         call_ending = True
+        if stop_watchdog_task is not None:
+            stop_watchdog_task.cancel()
+            await asyncio.gather(stop_watchdog_task, return_exceptions=True)
         for pending in (voicemail_watchdog_task, voicemail_task):
             if pending is not None and not pending.done():
                 pending.cancel()
