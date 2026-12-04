@@ -25,6 +25,23 @@ class HumanConfirmationPolicy:
         normalized = re.sub(r"[^a-z ]", "", text.lower()).strip()
         return normalized in {"hello", "hi", "hey", "hello there", "good morning", "good afternoon"}
 
+    def should_probe(self, text: str) -> bool:
+        """Permit one introduction, without adding human-confirmation evidence."""
+        from app.voice.telephony.hold.pre_human import is_queue_announcement
+        from app.voice.telephony.voicemail.policy import VoicemailDetector
+
+        if self.confirmed or self.probe_sent or self.initial_answer == AnswerType.VOICEMAIL:
+            return False
+        if (self.classifier.classify(text).answer_type != AnswerType.UNKNOWN
+                or is_queue_announcement(text) or VoicemailDetector().detect(text)):
+            return False
+        if re.search(r"\b(?:please (?:hold|stay on the line|wait|leave your name)|"
+                     r"(?:press|select|dial)\s+(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|star|pound)|"
+                     r"(?:currently |temporarily )?unavailable)\b", text, re.I):
+            return False
+        return (self.detector.detect(text).is_candidate or self.is_short_greeting(text)
+                or bool(re.search(r"\b(?:this is|is|i am|i'm) [a-z]+ speaking\b", text, re.I)))
+
     @staticmethod
     def is_probe_response(text: str) -> bool:
         normalized = " ".join(text.lower().split())

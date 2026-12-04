@@ -290,10 +290,9 @@ async def run_transcription_pipeline(
               and probe_context_allowed()):
             # A weak greeting such as "Hello?" must not deadlock the call.
             # Only probe after a completed turn, not on a raw VAD edge.
-            evidence = human_policy.detector.detect(turn.text)
             # A short, standalone greeting is ambiguous, but deserves one
             # controlled response rather than leaving the caller in silence.
-            if evidence.is_candidate or human_policy.is_short_greeting(turn.text):
+            if human_policy.should_probe(turn.text):
                 logger.info("[VOICE PROBE] scheduling after ambiguous turn={!r}", turn.text)
                 if probe_task is not None and not probe_task.done():
                     probe_task.cancel()
@@ -308,7 +307,8 @@ async def run_transcription_pipeline(
 
     async def emit_probe(reason: str):
         # This is an introduction, NOT human confirmation.
-        if (call_ending or speech_active or human_policy.confirmed
+        if (call_ending or speech_active or turn_coordinator.active or turn_coordinator.fragments
+            or human_policy.confirmed
             or human_policy.probe_sent
             or not probe_context_allowed()):
             logger.info("[VOICE PROBE] suppressed reason={} speech_active={} answer={}",
