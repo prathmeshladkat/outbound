@@ -1,4 +1,4 @@
-from pipecat.frames.frames import TranscriptionFrame, TTSTextFrame, MetricsFrame
+from pipecat.frames.frames import TranscriptionFrame, TTSTextFrame, MetricsFrame, InterruptionFrame
 from pipecat.processors.frame_processor import FrameProcessor, FrameDirection
 from app.voice.telephony.answer.models import CallEvent, CallEventType
 from app.services.telemetry import metric_payload
@@ -20,6 +20,11 @@ class TelemetryObserver(FrameProcessor):
                 self.emit(CallEventType.TRANSCRIPT, {'role':'remote', 'text':frame.text})
             if self.capture_agent and self.capture_assistant_text and isinstance(frame, TTSTextFrame) and frame.text.strip():
                 self.emit(CallEventType.TRANSCRIPT, {'role':'assistant', 'text':frame.text})
+            if self.capture_agent and isinstance(frame, InterruptionFrame):
+                try:
+                    self.emit(CallEventType.INTERRUPTION, {"source": "downstream_frame"})
+                except Exception:
+                    pass  # Telemetry must not prevent interruption propagation.
             if self.capture_agent and isinstance(frame, MetricsFrame):
                 for item in frame.data:
                     payload = metric_payload(item)

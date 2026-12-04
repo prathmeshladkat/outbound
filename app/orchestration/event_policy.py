@@ -13,7 +13,7 @@ def event_target(current, kind):
         return current
     if kind == 'hold.ended' and current != S.HOLD:
         return current
-    if kind == 'hold.started' and current != S.HUMAN_CONNECTED:
+    if kind == 'hold.started' and current not in (S.HUMAN_CONNECTED, S.IVR_NAVIGATION):
         return current
     try:
         validate_transition(current, target)

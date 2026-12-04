@@ -25,7 +25,7 @@ class VoicemailDetector:
             return False
         if re.search(r"\b(?:don't|do not|cannot|can't)\s+(?:leave|record)\b|\b(?:would you like|do you want|can i|could i)\b", text):
             return False
-        return bool(re.search(r"\b(?:you(?:'ve| have) reached (?:the )?voicemail|mailbox is (?:full|not available)|(?:leave (?:a|your) message|record your message)\s+(?:after|following) the (?:tone|beep)|(?:unable to (?:take|answer) your call|not available to take your call).{0,100}\b(?:leave|record)\b)", text))
+        return bool(re.search(r"\b(?:you(?:'ve| have) reached (?:(?:the|my|our) )?voice[ -]?mail|mailbox is (?:full|not available)|(?:leave (?:a|your) message|record your message|leave your name\b[\s\S]{0,100}?\b(?:a|your) message)\s+(?:after|following) the (?:tone|beep)|(?:unable to (?:take|answer) your call|not available to take your call).{0,100}\b(?:leave|record)\b)", text))
 
 
 class VoicemailMachine:

@@ -1,12 +1,37 @@
-# Python-generated files
+# Python
+.venv/
+venv/
 __pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
 
-# Virtual environments
-.venv
+# Frontend
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+.pnpm-store/
+
+# Environment and secrets
 .env
-readme.md
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Windows metadata
+*Zone.Identifier
+
+# Backup archives
+*.zip
+
+# OS files
+.DS_Store
+Thumbs.db
+# Temporary development files
+/phase8g_schema.sql
+/test_live_monitor.py

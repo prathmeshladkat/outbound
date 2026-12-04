@@ -304,6 +304,7 @@ async def handle_exotel_call(
     from app.database.models.call import Call
     from app.services.call_identity import bind_identity
     canonical_id = None
+    demo_claim_enabled = False
     query_id = websocket.query_params.get("call_id")
     if path_call_id and query_id and path_call_id != query_id:
         await websocket.close(code=1008)
@@ -316,6 +317,8 @@ async def handle_exotel_call(
                 row = await db.get(Call, canonical_id)
                 if row is None or row.direction != "outbound":
                     raise ValueError("Unknown outbound call")
+                from app.services.claim_workflow import DEMO_ID
+                demo_claim_enabled = row.claim_id == DEMO_ID
         except ValueError:
             await websocket.close(code=1008)
             return
@@ -358,6 +361,9 @@ async def handle_exotel_call(
             if session.state == CallState.CONNECTING:
                 session.activate()
                 
+
+        elif event == "clear_requested":
+            emit(CallEventType.AUDIO_CLEAR, source="exotel_serializer")
 
         elif event == "dtmf":
             logger.info(
@@ -428,6 +434,7 @@ async def handle_exotel_call(
             enable_outbound_voice=(call_mode == "outbound"),
             call_id=session.session_id,
             event_sink=sink,
+            demo_claim_enabled=demo_claim_enabled,
             stream_stopped_event=stream_stopped_event if canonical_id else None,
         )
         if voicemail_outcome:
@@ -472,7 +479,7 @@ async def handle_exotel_call(
         if sink is not None:
             reason = session.disconnect_reason or disconnect_reason
             kind = (CallEventType.CALL_FAILED if reason == "pipeline_error" else
-                    CallEventType.CALL_COMPLETED if reason in ("skip_voicemail", "message_finished", "mailbox_unavailable", "voicemail_timeout", "exotel_callended") else
+                    CallEventType.CALL_COMPLETED if reason in ("skip_voicemail", "message_finished", "mailbox_unavailable", "voicemail_timeout", "exotel_callended", "claim_followup_completed") else
                     CallEventType.CALL_DISCONNECTED)
             if not terminal_emitted:
                 emit(kind, reason=reason, duration_seconds=session.duration_seconds)

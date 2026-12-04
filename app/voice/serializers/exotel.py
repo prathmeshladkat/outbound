@@ -62,6 +62,11 @@ class ExotelFrameSerializer(FrameSerializer):
             return json.dumps(messages[0])
 
         if isinstance(frame, InterruptionFrame):
+            if self.on_event:
+                try:
+                    self.on_event("clear_requested", None)
+                except Exception:
+                    logger.warning("Clear telemetry callback failed")
             return json.dumps({
                 "event": "clear",
                 "stream_sid": self.stream_sid,

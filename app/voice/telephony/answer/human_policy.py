@@ -28,6 +28,23 @@ class HumanConfirmationPolicy:
     @staticmethod
     def is_probe_response(text: str) -> bool:
         normalized = " ".join(text.lower().split())
+        # Accept explicit first-person representative replies only after a probe.
+        # Full matching avoids treating quoted or negated statements as replies.
+        reply = re.sub(r"[.!?]+$", "", normalized.replace("’", "'")).strip()
+        if re.fullmatch(
+            r"(?:(?:yes|yeah|yep|correct|right)[,.! ]+)?"
+            r"i(?:'m| am) (?:a|an|the) (?:authorized )?"
+            r"(?:(?:demo |payment )?insurance )?(?:claims? )?representative",
+            reply,
+        ):
+            return True
+        if re.fullmatch(
+            r"(?:can|could|may) i (?:know|ask) who (?:is speaking(?: there)?|is calling)"
+            r"|(?:can|could) you (?:please )?(?:provide|repeat|confirm) (?:the )?claim number"
+            r"(?: and (?:the )?bill(?:ed)? amount)?",
+            reply,
+        ):
+            return True
         # Replies to the explicit question "Am I speaking with a representative?"
         # Require more than an isolated yes/no to avoid false positives.
         return bool(re.search(

@@ -48,6 +48,7 @@ ALLOWED_TRANSITIONS = {
     },
 
     CallState.HOLD: {
+        CallState.VOICEMAIL,
         CallState.HUMAN_CONNECTED,
         CallState.IVR_NAVIGATION,
         CallState.FAILED,

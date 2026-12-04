@@ -52,6 +52,7 @@ from app.voice.telephony.answer.human_policy import HumanConfirmationPolicy
 from app.voice.processors.outbound_voice_gate import OutboundVoiceGate
 from app.voice.telephony.events import InMemoryCallEventSink
 from app.voice.telephony.hold.controller import HoldController
+from app.voice.telephony.hold.pre_human import is_queue_announcement, queue_context_allowed
 from app.voice.telephony.answer.models import (
     AnswerType,
     AnswerDecision,
@@ -68,6 +69,7 @@ async def run_transcription_pipeline(
     enable_outbound_voice: bool = False,
     call_id: str | None = None,
     event_sink=None,
+    demo_claim_enabled: bool = False,
     stream_stopped_event: asyncio.Event | None = None,
 ):
     stt = DeepgramSTTService(
@@ -210,12 +212,21 @@ async def run_transcription_pipeline(
     call_ending = False
     timeout_recoverable = False
     activation_task = None
+    pre_human_hold = False
+
+    claim_workflow = None
+    termination = None
+    termination_task = None
+    business_outcome = None
 
     def on_completed_turn(turn):
-        nonlocal voice_activation_pending, probe_task, activation_task
+        nonlocal voice_activation_pending, probe_task, activation_task, pre_human_hold
         if call_ending:
             return
         if human_policy.confirmed and call_mode == "outbound" and enable_outbound_voice:
+            if claim_workflow is not None and not hold_controller.blocked:
+                claim_workflow.authorization.observe(turn.text)
+                claim_workflow.confirmation.observe_recipient(turn.text)
             if hold_controller.completed():
                 resume_task = asyncio.create_task(resume_conversation(turn.text))
                 hold_tasks.add(resume_task)
@@ -228,7 +239,35 @@ async def run_transcription_pipeline(
             return
         if ivr_processor.detector.detect(turn.text).is_ivr:
             return
+        # Queue announcements after DTMF are not human hold requests.
+        # Keep the existing human-hold controller and verification policy intact.
+        if (call_mode == "outbound" and enable_outbound_voice
+                and not human_policy.confirmed
+                and queue_context_allowed(ivr_processor.machine.state.value, timeout_recoverable)):
+            if is_queue_announcement(turn.text):
+                if timeout_task is not None:
+                    timeout_task.cancel()
+                if probe_task is not None and not probe_task.done():
+                    probe_task.cancel()
+                if not pre_human_hold:
+                    pre_human_hold = True
+                    logger.info("[HOLD] pre-human queue detected after IVR")
+                    event_sink.emit(CallEvent(call_id=call_id,
+                        event_type=CallEventType.HOLD_STARTED,
+                        payload={"reason": "post-IVR queue announcement"}))
+                return
+            if pre_human_hold and not (
+                    human_policy.detector.detect(turn.text).is_candidate
+                    or human_policy.is_short_greeting(turn.text)
+                    or (human_policy.probe_sent and human_policy.is_probe_response(turn.text))):
+                return
         if human_policy.consider(turn.text):
+            if pre_human_hold:
+                pre_human_hold = False
+                logger.info("[HOLD] pre-human queue ended; human confirmed")
+                event_sink.emit(CallEvent(call_id=call_id,
+                    event_type=CallEventType.HOLD_ENDED,
+                    payload={"reason": "human confirmed after queue"}))
             if timeout_task is not None:
                 timeout_task.cancel()
             ivr_processor.machine.mark_human_connected()
@@ -299,6 +338,10 @@ async def run_transcription_pipeline(
     def on_voice_speech_started():
         nonlocal speech_active, probe_task
         speech_active = True
+        if claim_workflow is not None:
+            claim_workflow.confirmation.confirmed = False
+        if termination is not None:
+            termination.reset()
         invalidate_dtmf()
         turn_coordinator.speech_started()
         if probe_task is not None and not probe_task.done():
@@ -312,6 +355,8 @@ async def run_transcription_pipeline(
     turn_coordinator = TurnCoordinator(on_turn=on_completed_turn)
 
     def on_final_transcript(text):
+        if termination is not None and termination.pending:
+            termination.reset()
         invalidate_dtmf()
         turn_coordinator.final_transcript(text)
 
@@ -358,7 +403,7 @@ async def run_transcription_pipeline(
 
 
     async def send_dtmf_after_menu(digit: str, version: int):
-        nonlocal pending_digit, timeout_task, timeout_recoverable
+        nonlocal pending_digit, timeout_task, timeout_recoverable, pre_human_hold
 
         try:
             # Wait for a pause after the most recent
@@ -384,6 +429,7 @@ async def run_transcription_pipeline(
             ivr_processor.ivr_fragments.clear()
 
             ivr_processor.machine.confirm_dtmf_sent()
+            pre_human_hold = False
             voicemail.reset_menu()
             timeout_recoverable = False
             human_policy.human_turns = 0
@@ -482,11 +528,32 @@ async def run_transcription_pipeline(
 
     llm = create_llm()
     tts = create_tts()
+    claim_context = {}
+    system_prompt = SYSTEM_PROMPT
+    if demo_claim_enabled and call_mode == "outbound" and enable_outbound_voice and persistent_telemetry:
+        from app.database.session import AsyncSessionLocal
+        from app.services.claim_workflow import ClaimWorkflow
+        from app.voice.llm.claim_tools import register_claim_tools, DEMO_PROMPT
+        claim_workflow = ClaimWorkflow(call_id, AsyncSessionLocal,
+            lambda: human_policy.confirmed and not call_ending and not hold_controller.blocked
+                    and not (stream_stopped_event and stream_stopped_event.is_set()))
+        from app.voice.processors.claim_playback import ClaimPlayback
+        from app.voice.llm.termination import TerminationState
+        termination = TerminationState()
+        claim_workflow.request_end = lambda: (claim_workflow.allowed() and not speech_active and termination.request())
+        claim_context["tools"] = register_claim_tools(
+            llm, claim_workflow,
+            telemetry=lambda kind, payload: event_sink.emit(
+                CallEvent(call_id=call_id, event_type=kind, payload=payload)
+            ),
+        )
+        system_prompt += "\n" + DEMO_PROMPT
     context = LLMContext(
+        **claim_context,
         messages=[
             {
                 "role": "system",
-                "content": SYSTEM_PROMPT,
+                "content": system_prompt,
             }
         ]
     )
@@ -504,6 +571,8 @@ async def run_transcription_pipeline(
         ),
     )
     def persist_generated_response(text):
+        if claim_workflow is not None:
+            claim_workflow.confirmation.observe_readback(text)
         event_sink.emit(CallEvent(call_id=call_id, event_type=CallEventType.TRANSCRIPT,
             payload={"role": "assistant", "text": text, "source": "llm_generated"}))
 
@@ -538,6 +607,7 @@ async def run_transcription_pipeline(
         processors.extend([
             context_aggregator.user(),
             llm,
+            *([ClaimPlayback(termination, response_monitor=True)] if termination is not None else []),
             latency_monitor,
             llm_logger,
             language_voice_router,
@@ -549,6 +619,8 @@ async def run_transcription_pipeline(
         processors.append(VoicemailPlayback(voicemail, voicemail_action))
     if persistent_telemetry:
         processors.append(TelemetryObserver(call_id, event_sink, capture_agent=True, capture_assistant_text=False))
+    if termination is not None:
+        processors.append(ClaimPlayback(termination))
     processors.append(transport.output())
 
     pipeline = Pipeline(processors)
@@ -652,7 +724,39 @@ async def run_transcription_pipeline(
         await stream_stopped_event.wait()
         await task.cancel(reason="exotel_stream_stopped")
 
+    async def termination_watchdog():
+        nonlocal business_outcome, call_ending
+        import time
+        since = None
+        ready_since = None
+        while True:
+            await asyncio.sleep(0.1)
+            if not termination.pending:
+                since = ready_since = None
+                continue
+            now = time.monotonic()
+            if since is None:
+                since = now
+            if not claim_workflow.allowed() or speech_active or now - since > 20:
+                logger.info("[CLAIM END] reset: allowed={} speech={} timeout={} evidence={}",
+                            claim_workflow.allowed(), speech_active, now - since > 20, vars(termination))
+                termination.reset()
+                continue
+            if not termination.ready:
+                ready_since = None
+                continue
+            if ready_since is None:
+                ready_since = now
+            if now - ready_since >= 1.0:
+                call_ending = True
+                business_outcome = 'claim_followup_completed'
+                logger.info('[CLAIM] Local goodbye playback finished; ending call')
+                await task.cancel(reason=business_outcome)
+                return
+
     try:
+        if termination is not None:
+            termination_task = asyncio.create_task(termination_watchdog())
         if stream_stopped_event is not None:
             stop_watchdog_task = asyncio.create_task(stop_watchdog())
         logger.info(
@@ -675,6 +779,9 @@ async def run_transcription_pipeline(
 
     finally:
         call_ending = True
+        if termination_task is not None:
+            termination_task.cancel()
+            await asyncio.gather(termination_task, return_exceptions=True)
         if stop_watchdog_task is not None:
             stop_watchdog_task.cancel()
             await asyncio.gather(stop_watchdog_task, return_exceptions=True)
@@ -718,4 +825,4 @@ async def run_transcription_pipeline(
             await turn_coordinator.close()
         await task.cancel()
 
-    return voicemail_outcome
+    return voicemail_outcome or business_outcome

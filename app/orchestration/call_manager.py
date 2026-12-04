@@ -40,8 +40,8 @@ class CallManager:
         async with self.db.begin():
             await self._sync(await self._row(call_id))
 
-    async def create_call(self, phone_number):
-        call = Call(id=uuid4(), phone_number=phone_number, direction='outbound', status=CallState.INITIATED.value)
+    async def create_call(self, phone_number, *, claim_id=None):
+        call = Call(id=uuid4(), phone_number=phone_number, claim_id=claim_id, direction='outbound', status=CallState.INITIATED.value)
         async with self.db.begin():
             self.db.add(call)
             await self.db.flush()

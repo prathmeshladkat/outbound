@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import settings
 from app.database.base import Base
-from app.database.models.call import Call, CallEvent
+import app.database.models
 
 config = context.config
 

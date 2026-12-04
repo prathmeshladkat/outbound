@@ -22,3 +22,7 @@ class CallResponse(BaseModel):
     call_id: UUID
     phone_number: str
     status: str
+
+
+class DialCallRequest(CreateCallRequest):
+    claim_id: UUID | None = None

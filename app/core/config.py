@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "Payer Voice Agent"
+    dashboard_access_token: str = ""
     environment: str = "development"
 
     database_url: str

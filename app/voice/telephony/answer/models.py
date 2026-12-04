@@ -23,6 +23,10 @@ class AnswerDecision:
 class CallEventType(str, Enum):
     TRANSCRIPT = "transcript.final"
     METRIC = "metric.observed"
+    INTERRUPTION = "interruption.observed"
+    AUDIO_CLEAR = "audio.clear.requested"
+    TOOL_INVOKED = "tool.invoked"
+    TOOL_RESULT = "tool.result"
     CALL_STARTED = "call.started"
     CALL_CONNECTED = "call.connected"
 
